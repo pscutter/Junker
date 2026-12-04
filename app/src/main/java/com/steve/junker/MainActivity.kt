@@ -37,6 +37,7 @@ import com.steve.junker.ui.screens.*
 import com.steve.junker.ui.viewmodel.GameViewModel
 import com.steve.junker.data.models.GameType
 import com.steve.junker.data.models.HoleScore
+import com.steve.junker.data.models.NinesTeamMode
 import com.steve.junker.data.models.Course
 import com.steve.junker.data.models.HoleCalculationResult
 import com.steve.junker.data.models.calculateJunkDots
@@ -156,7 +157,7 @@ class MainActivity : ComponentActivity() {
                                 onMenuClick = { scope.launch { drawerState.open() } }
                             ) { c -> 
                                 val selectedGameType = gameViewModel.gameType.value
-                                val effectiveUseTeams = selectedGameType == com.steve.junker.data.models.GameType.RAW_JUNKER && gameViewModel.useTeams.value
+                                val effectiveUseTeams = gameViewModel.useTeams.value
                                 gameViewModel.setupGame(
                                     players = gameViewModel.activePlayers.value, 
                                     course = c,
@@ -165,7 +166,8 @@ class MainActivity : ComponentActivity() {
                                     gameType = selectedGameType,
                                     isBlitzEnabled = if (selectedGameType == com.steve.junker.data.models.GameType.NINES) gameViewModel.isBlitzEnabled.value else false,
                                     pointValue = gameViewModel.pointValue.value,
-                                    useHandicaps = gameViewModel.useHandicaps.value
+                                    useHandicaps = gameViewModel.useHandicaps.value,
+                                    ninesTeamMode = gameViewModel.ninesTeamMode.value
                                 )
                                 navController.navigate("scorecard") 
                             } 
@@ -257,6 +259,7 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
     val isBlitzEnabled by viewModel.isBlitzEnabled.collectAsState()
     val pointValue by viewModel.pointValue.collectAsState()
     val useHandicaps by viewModel.useHandicaps.collectAsState()
+    val ninesTeamMode by viewModel.ninesTeamMode.collectAsState()
     var expandedTeamIds by remember { mutableStateOf(emptySet<String>()) }
     var selectedHolePlayerForPopup by remember { mutableStateOf<Pair<Player, Int>?>(null) }
     val isRoundLocked by viewModel.isRoundLocked.collectAsState()
@@ -264,8 +267,25 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
     val context = LocalContext.current
     
     val calculationOutput = calculateJunkDots(scores, pressHoles, course, teams, useTeams)
-    val ninesOutput = if (gameType == GameType.NINES) calculateNinesPoints(scores, players, isBlitzEnabled) else null
-    val finalCalculatedJunk = if (gameType == GameType.NINES) ninesOutput!!.playerTotals else calculationOutput.entityTotals
+    val ninesOutput = if (gameType == GameType.NINES) {
+        calculateNinesPoints(
+            scores = scores,
+            activePlayers = players,
+            isBlitzEnabled = isBlitzEnabled,
+            teams = teams,
+            useTeams = useTeams,
+            ninesTeamMode = ninesTeamMode
+        )
+    } else null
+    val finalCalculatedJunk = if (gameType == GameType.NINES) {
+        if (useTeams && ninesOutput!!.teamNinesTotals.isNotEmpty()) {
+            ninesOutput.teamNinesTotals.mapValues { it.value.toInt() }
+        } else {
+            ninesOutput!!.playerTotals
+        }
+    } else {
+        calculationOutput.entityTotals
+    }
     val breakdownMatrix = calculationOutput.holeBreakdowns
     val settlementSummary = calculateSettlement(
         entityTotals = finalCalculatedJunk,
@@ -273,7 +293,8 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
         teams = teams,
         useTeams = useTeams,
         gameType = gameType,
-        pointValue = pointValue
+        pointValue = pointValue,
+        teamTotalsDouble = if (gameType == GameType.NINES && useTeams) ninesOutput?.teamNinesTotals else null
     )
     
     val horizontalScrollState = rememberScrollState()
@@ -595,8 +616,11 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                     Modifier.weight(1f).fillMaxWidth()
                 }
             ) {
+                fun formatNinesPts(v: Double): String =
+                    if (v % 1.0 == 0.0) v.toInt().toString() else String.format(java.util.Locale.US, "%.1f", v)
+
                 Row(modifier = Modifier.background(GolfGreen), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (gameType == GameType.RAW_JUNKER && useTeams) " Teams Matrix" else " Player Name", color = Color.White, fontWeight = FontWeight.ExtraBold, modifier = Modifier.width(220.dp).padding(start = 8.dp), fontSize = 20.sp)
+                    Text(if (useTeams) " Teams Matrix" else " Player Name", color = Color.White, fontWeight = FontWeight.ExtraBold, modifier = Modifier.width(220.dp).padding(start = 8.dp), fontSize = 20.sp)
                     Row(modifier = Modifier.weight(1f).horizontalScroll(horizontalScrollState), verticalAlignment = Alignment.CenterVertically) {
                         for (h in 1..9) {
                                      Box(modifier = Modifier.width(84.dp).height(56.dp).border(1.dp, Color.White.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
@@ -624,11 +648,12 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                 }
 
                 LazyColumn(modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (gameType == GameType.RAW_JUNKER && useTeams && teams.isNotEmpty()) {
+                    if (useTeams && teams.isNotEmpty()) {
                         teams.forEach { team ->
                             item(key = team.id) {
                                 val teamBreakdowns = breakdownMatrix[team.id] ?: List(18) { HoleCalculationResult() }
                                 val totalDotsEarned = finalCalculatedJunk[team.id] ?: 0
+                                val totalTeamNinesPts = ninesOutput?.teamNinesTotals?.get(team.id) ?: 0.0
                                 
                                 var frontNetTotal = 0
                                 var backNetTotal = 0
@@ -669,6 +694,7 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                              val bestBallNet = memberScores.map { it.netScore }.minOrNull()
                                              val hCalc = teamBreakdowns.getOrNull(h - 1) ?: HoleCalculationResult()
                                              val dots = hCalc.basicJunkDots + hCalc.skinDotsWon + hCalc.ctpDotsWon
+                                             val ninesTeamHolePts = ninesOutput?.teamNinesPoints?.get(team.id)?.getOrNull(h - 1) ?: 0.0
                                              Box(modifier = Modifier.width(84.dp).height(56.dp).border(1.dp, lineColor)) {
                                                  if (bestBallNet != null) {
                                                      Canvas(modifier = Modifier.fillMaxSize()) {
@@ -679,27 +705,46 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                                              strokeWidth = 2f
                                                          )
                                                      }
-                                                     Text(
-                                                         text = "$bestBallNet",
-                                                         color = textPrimary,
-                                                         fontSize = 15.sp,
-                                                         fontWeight = FontWeight.Bold,
-                                                         modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp)
-                                                     )
-                                                     if (dots > 0) {
+                                                     if (gameType == GameType.NINES && ninesTeamMode == NinesTeamMode.COMBINED_INDIVIDUAL) {
                                                          Text(
-                                                             text = "+$dots",
+                                                             text = "+${formatNinesPts(ninesTeamHolePts)}",
                                                              color = goldColor,
-                                                             fontSize = 13.sp,
+                                                             fontSize = 15.sp,
                                                              fontWeight = FontWeight.ExtraBold,
-                                                             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp)
+                                                             modifier = Modifier.align(Alignment.Center)
                                                          )
+                                                     } else {
+                                                         Text(
+                                                             text = "$bestBallNet",
+                                                             color = textPrimary,
+                                                             fontSize = 15.sp,
+                                                             fontWeight = FontWeight.Bold,
+                                                             modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp)
+                                                         )
+                                                         if (gameType == GameType.NINES && ninesTeamHolePts > 0.0) {
+                                                             Text(
+                                                                 text = "+${formatNinesPts(ninesTeamHolePts)}",
+                                                                 color = goldColor,
+                                                                 fontSize = 13.sp,
+                                                                 fontWeight = FontWeight.ExtraBold,
+                                                                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp)
+                                                             )
+                                                         } else if (gameType == GameType.RAW_JUNKER && dots > 0) {
+                                                             Text(
+                                                                 text = "+$dots",
+                                                                 color = goldColor,
+                                                                 fontSize = 13.sp,
+                                                                 fontWeight = FontWeight.ExtraBold,
+                                                                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp)
+                                                             )
+                                                         }
                                                      }
                                                  } else {
                                                      Text("-", color = Color.Gray, fontSize = 20.sp, modifier = Modifier.align(Alignment.Center))
                                                  }
                                              }
                                          }
+                                         val teamFront9NinesPts = ninesOutput?.teamNinesPoints?.get(team.id)?.take(9)?.sum() ?: 0.0
                                          val teamFront9Dots = teamBreakdowns.take(9).sumOf { it.basicJunkDots + it.skinDotsWon + it.ctpDotsWon } + (
                                              if (teams.associate { t ->
                                                  t.id to (0..8).sumOf { i ->
@@ -726,7 +771,15 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                                  fontWeight = FontWeight.Bold,
                                                  modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 4.dp)
                                              )
-                                             if (teamFront9Dots > 0) {
+                                             if (gameType == GameType.NINES && teamFront9NinesPts > 0.0) {
+                                                 Text(
+                                                     text = "+${formatNinesPts(teamFront9NinesPts)}",
+                                                     color = goldColor,
+                                                     fontSize = 13.sp,
+                                                     fontWeight = FontWeight.ExtraBold,
+                                                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 4.dp)
+                                                 )
+                                             } else if (gameType == GameType.RAW_JUNKER && teamFront9Dots > 0) {
                                                  Text(
                                                      text = "+$teamFront9Dots",
                                                      color = goldColor,
@@ -741,6 +794,7 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                              val bestBallNet = memberScores.map { it.netScore }.minOrNull()
                                              val hCalc = teamBreakdowns.getOrNull(h - 1) ?: HoleCalculationResult()
                                              val dots = hCalc.basicJunkDots + hCalc.skinDotsWon + hCalc.ctpDotsWon
+                                             val ninesTeamHolePts = ninesOutput?.teamNinesPoints?.get(team.id)?.getOrNull(h - 1) ?: 0.0
                                              Box(modifier = Modifier.width(84.dp).height(56.dp).border(1.dp, lineColor)) {
                                                  if (bestBallNet != null) {
                                                      Canvas(modifier = Modifier.fillMaxSize()) {
@@ -751,21 +805,39 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                                              strokeWidth = 2f
                                                          )
                                                      }
-                                                     Text(
-                                                         text = "$bestBallNet",
-                                                         color = textPrimary,
-                                                         fontSize = 15.sp,
-                                                         fontWeight = FontWeight.Bold,
-                                                         modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp)
-                                                     )
-                                                     if (dots > 0) {
+                                                     if (gameType == GameType.NINES && ninesTeamMode == NinesTeamMode.COMBINED_INDIVIDUAL) {
                                                          Text(
-                                                             text = "+$dots",
+                                                             text = "+${formatNinesPts(ninesTeamHolePts)}",
                                                              color = goldColor,
-                                                             fontSize = 13.sp,
+                                                             fontSize = 15.sp,
                                                              fontWeight = FontWeight.ExtraBold,
-                                                             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp)
+                                                             modifier = Modifier.align(Alignment.Center)
                                                          )
+                                                     } else {
+                                                         Text(
+                                                             text = "$bestBallNet",
+                                                             color = textPrimary,
+                                                             fontSize = 15.sp,
+                                                             fontWeight = FontWeight.Bold,
+                                                             modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp)
+                                                         )
+                                                         if (gameType == GameType.NINES && ninesTeamHolePts > 0.0) {
+                                                             Text(
+                                                                 text = "+${formatNinesPts(ninesTeamHolePts)}",
+                                                                 color = goldColor,
+                                                                 fontSize = 13.sp,
+                                                                 fontWeight = FontWeight.ExtraBold,
+                                                                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp)
+                                                             )
+                                                         } else if (gameType == GameType.RAW_JUNKER && dots > 0) {
+                                                             Text(
+                                                                 text = "+$dots",
+                                                                 color = goldColor,
+                                                                 fontSize = 13.sp,
+                                                                 fontWeight = FontWeight.ExtraBold,
+                                                                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp)
+                                                             )
+                                                         }
                                                      }
                                                  } else {
                                                      Text("-", color = Color.Gray, fontSize = 20.sp, modifier = Modifier.align(Alignment.Center))
@@ -779,7 +851,8 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                              Text(text = "${frontNetTotal + backNetTotal}", color = textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
                                          }
                                          Box(modifier = Modifier.width(110.dp).height(56.dp).border(1.dp, lineColor), contentAlignment = Alignment.Center) {
-                                             Text(text = "$totalDotsEarned", color = goldColor, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp)
+                                             val teamFinalText = if (gameType == GameType.NINES) formatNinesPts(totalTeamNinesPts) else "$totalDotsEarned"
+                                             Text(text = teamFinalText, color = goldColor, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp)
                                          }
                                     }
                                 }
@@ -868,7 +941,12 @@ fun LeaderboardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onBackT
                                                     Text(text = "${frontNet + backNet}", color = textPrimary.copy(alpha = 0.8f), fontWeight = FontWeight.Bold, fontSize = 20.sp)
                                                 }
                                                 Box(modifier = Modifier.width(110.dp).height(56.dp).border(1.dp, lineColor), contentAlignment = Alignment.Center) {
-                                                    Text(text = "-", color = Color.Gray, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                                    val subRowPts = if (gameType == GameType.NINES && ninesTeamMode == NinesTeamMode.COMBINED_INDIVIDUAL) {
+                                                        "${ninesOutput?.playerTotals?.get(player.id) ?: 0}"
+                                                    } else {
+                                                        "-"
+                                                    }
+                                                    Text(text = subRowPts, color = if (subRowPts == "-") Color.Gray else goldColor, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                                                 }
                                             }
                                         }

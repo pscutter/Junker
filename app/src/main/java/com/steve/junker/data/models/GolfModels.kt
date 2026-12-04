@@ -5,6 +5,11 @@ enum class GameType {
     NINES
 }
 
+enum class NinesTeamMode {
+    BEST_BALL,
+    COMBINED_INDIVIDUAL
+}
+
 data class Player(val id: String, val name: String, val handicap: Int)
 
 data class Course(val id: String, val name: String, val holeHandicaps: List<Int>, val holePars: List<Int>)
@@ -208,20 +213,65 @@ fun calculateJunkDots(
 
 data class NinesCalculationOutput(
     val playerTotals: Map<String, Int>,
-    val holePoints: Map<String, List<Int>>
+    val holePoints: Map<String, List<Int>>,
+    val teamNinesPoints: Map<String, List<Double>> = emptyMap(),
+    val teamNinesTotals: Map<String, Double> = emptyMap()
 )
 
 /**
  * Calculates Nines (5-3-1 for 3 players / Sixteens 7-5-3-1 for 4 players) points per hole and 18-hole totals.
- * Evaluates each hole only when all active players have a grossScore > 0, using each player's wheeled netScore.
+ * Supports individual mode, 2v2 COMBINED_INDIVIDUAL (16-pt pool summed per team), and 2v2 BEST_BALL (9-pt pool: 6-3, 4.5-4.5 tie, 9-0 blitz).
  */
 fun calculateNinesPoints(
     scores: Map<String, List<HoleScore>>,
     activePlayers: List<Player>,
-    isBlitzEnabled: Boolean
+    isBlitzEnabled: Boolean,
+    teams: List<Team> = emptyList(),
+    useTeams: Boolean = false,
+    ninesTeamMode: NinesTeamMode = NinesTeamMode.COMBINED_INDIVIDUAL
 ): NinesCalculationOutput {
     val playerTotals = activePlayers.associate { it.id to 0 }.toMutableMap()
     val holePoints = activePlayers.associate { it.id to MutableList(18) { 0 } }
+
+    val isTeamNines = useTeams && teams.size == 2 && activePlayers.size == 4
+    if (isTeamNines && ninesTeamMode == NinesTeamMode.BEST_BALL) {
+        val team1 = teams[0]
+        val team2 = teams[1]
+        val teamPoints = teams.associate { it.id to MutableList(18) { 0.0 } }
+        val teamTotals = teams.associate { it.id to 0.0 }.toMutableMap()
+
+        for (hIndex in 0..17) {
+            val allEntered = activePlayers.all { player ->
+                val hScore = scores[player.id]?.getOrNull(hIndex)
+                hScore != null && hScore.grossScore > 0
+            }
+            if (!allEntered) continue
+
+            val team1Net = team1.playerIds.mapNotNull { scores[it]?.getOrNull(hIndex)?.netScore }.minOrNull() ?: continue
+            val team2Net = team2.playerIds.mapNotNull { scores[it]?.getOrNull(hIndex)?.netScore }.minOrNull() ?: continue
+
+            val (t1Pts, t2Pts) = when {
+                isBlitzEnabled && kotlin.math.abs(team1Net - team2Net) >= 2 -> {
+                    if (team1Net < team2Net) 9.0 to 0.0 else 0.0 to 9.0
+                }
+                team1Net < team2Net -> 6.0 to 3.0
+                team2Net < team1Net -> 3.0 to 6.0
+                else -> 4.5 to 4.5
+            }
+
+            teamPoints[team1.id]!![hIndex] = t1Pts
+            teamPoints[team2.id]!![hIndex] = t2Pts
+            teamTotals[team1.id] = (teamTotals[team1.id] ?: 0.0) + t1Pts
+            teamTotals[team2.id] = (teamTotals[team2.id] ?: 0.0) + t2Pts
+        }
+
+        return NinesCalculationOutput(
+            playerTotals = playerTotals,
+            holePoints = holePoints,
+            teamNinesPoints = teamPoints,
+            teamNinesTotals = teamTotals
+        )
+    }
 
     val baseRanks = when (activePlayers.size) {
         3 -> listOf(5, 3, 1)
@@ -267,6 +317,23 @@ fun calculateNinesPoints(
             }
             i = j
         }
+    }
+
+    if (isTeamNines && ninesTeamMode == NinesTeamMode.COMBINED_INDIVIDUAL) {
+        val teamPoints = teams.associate { team ->
+            team.id to List(18) { hIndex ->
+                team.playerIds.sumOf { pId -> holePoints[pId]?.getOrNull(hIndex) ?: 0 }.toDouble()
+            }
+        }
+        val teamTotals = teams.associate { team ->
+            team.id to (teamPoints[team.id]?.sum() ?: 0.0)
+        }
+        return NinesCalculationOutput(
+            playerTotals = playerTotals,
+            holePoints = holePoints,
+            teamNinesPoints = teamPoints,
+            teamNinesTotals = teamTotals
+        )
     }
 
     return NinesCalculationOutput(playerTotals, holePoints)

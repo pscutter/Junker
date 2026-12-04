@@ -16,39 +16,38 @@ class SettlementCalculatorTest {
     private val p4 = Player("p4", "Dave", 20)
 
     @Test
-    fun `individual settlement computes pairwise differentials and greedy minimum transactions`() {
-        // 3 players with points 10, 7, 4 -> avg = 7
-        // Alice: (10 - 7) * 3 * $1 = +$9.00
-        // Bob: (7 - 7) * 3 * $1 = $0.00
-        // Charlie: (4 - 7) * 3 * $1 = -$9.00
+    fun `individual settlement uses leader-takes-all for both NINES and RAW_JUNKER`() {
+        // Points: Alice=10, Bob=7, Charlie=4 (max=10)
+        // Bob owes Alice (10 - 7) * $1 = $3.00; Charlie owes Alice (10 - 4) * $1 = $6.00; Alice nets +$9.00
         val totals = mapOf("p1" to 10, "p2" to 7, "p3" to 4)
-        val summary = calculateSettlement(
-            entityTotals = totals,
-            players = listOf(p1, p2, p3),
-            teams = emptyList(),
-            useTeams = false,
-            gameType = GameType.NINES,
-            pointValue = 1.0
-        )
+        for (type in listOf(GameType.NINES, GameType.RAW_JUNKER)) {
+            val summary = calculateSettlement(
+                entityTotals = totals,
+                players = listOf(p1, p2, p3),
+                teams = emptyList(),
+                useTeams = false,
+                gameType = type,
+                pointValue = 1.0
+            )
 
-        assertEquals(9.0, summary.standings[0].netDollars, 0.01)
-        assertEquals(0.0, summary.standings[1].netDollars, 0.01)
-        assertEquals(-9.0, summary.standings[2].netDollars, 0.01)
+            assertEquals(9.0, summary.standings[0].netDollars, 0.01)
+            assertEquals(-3.0, summary.standings[1].netDollars, 0.01)
+            assertEquals(-6.0, summary.standings[2].netDollars, 0.01)
 
-        assertEquals(1, summary.transactions.size)
-        assertEquals("Charlie", summary.transactions[0].fromName)
-        assertEquals("Alice", summary.transactions[0].toName)
-        assertEquals(9.0, summary.transactions[0].amount, 0.01)
+            assertEquals(2, summary.transactions.size)
+            assertEquals("Bob", summary.transactions[0].fromName)
+            assertEquals("Alice", summary.transactions[0].toName)
+            assertEquals(3.0, summary.transactions[0].amount, 0.01)
+            assertEquals("Charlie", summary.transactions[1].fromName)
+            assertEquals("Alice", summary.transactions[1].toName)
+            assertEquals(6.0, summary.transactions[1].amount, 0.01)
+        }
     }
 
     @Test
-    fun `four player settlement with fractional pointValue simplifies debts greedily`() {
-        // Points: 12, 10, 6, 4 -> avg = 8
-        // Alice: +4 * 4 * 0.5 = +$8.00
-        // Bob: +2 * 4 * 0.5 = +$4.00
-        // Charlie: -2 * 4 * 0.5 = -$4.00
-        // Dave: -4 * 4 * 0.5 = -$8.00
-        val totals = mapOf("p1" to 12, "p2" to 10, "p3" to 6, "p4" to 4)
+    fun `individual settlement splits trailer debt evenly across co-leaders`() {
+        // Co-leaders Alice=12, Bob=12; trailers Charlie=8 (owes 4 * $0.5 = $2 -> $1 each), Dave=4 (owes 8 * $0.5 = $4 -> $2 each)
+        val totals = mapOf("p1" to 12, "p2" to 12, "p3" to 8, "p4" to 4)
         val summary = calculateSettlement(
             entityTotals = totals,
             players = listOf(p1, p2, p3, p4),
@@ -58,14 +57,11 @@ class SettlementCalculatorTest {
             pointValue = 0.5
         )
 
-        assertEquals(2, summary.transactions.size)
-        assertEquals("Dave", summary.transactions[0].fromName)
-        assertEquals("Alice", summary.transactions[0].toName)
-        assertEquals(8.0, summary.transactions[0].amount, 0.01)
-
-        assertEquals("Charlie", summary.transactions[1].fromName)
-        assertEquals("Bob", summary.transactions[1].toName)
-        assertEquals(4.0, summary.transactions[1].amount, 0.01)
+        assertEquals(4, summary.transactions.size)
+        assertEquals(3.0, summary.standings.find { it.id == "p1" }!!.netDollars, 0.01)
+        assertEquals(3.0, summary.standings.find { it.id == "p2" }!!.netDollars, 0.01)
+        assertEquals(-2.0, summary.standings.find { it.id == "p3" }!!.netDollars, 0.01)
+        assertEquals(-4.0, summary.standings.find { it.id == "p4" }!!.netDollars, 0.01)
     }
 
     @Test
@@ -102,6 +98,34 @@ class SettlementCalculatorTest {
         assertEquals("Dave", summary.transactions[1].fromName)
         assertEquals("Bob", summary.transactions[1].toName)
         assertEquals(10.0, summary.transactions[1].amount, 0.01)
+    }
+
+    @Test
+    fun `2v2 Nines Best Ball settlement with half-point differential pays exact 1-to-1 per player`() {
+        val teams = listOf(
+            Team("team_1", "Alice / Bob", listOf("p1", "p2")),
+            Team("team_2", "Charlie / Dave", listOf("p3", "p4"))
+        )
+        // Team 1 has 85.5 pts, Team 2 has 76.5 pts -> diff = 9.0 * $1.00 = $9.00 per player
+        val summary = calculateSettlement(
+            entityTotals = mapOf("team_1" to 85, "team_2" to 76),
+            players = listOf(p1, p2, p3, p4),
+            teams = teams,
+            useTeams = true,
+            gameType = GameType.NINES,
+            pointValue = 1.0,
+            teamTotalsDouble = mapOf("team_1" to 85.5, "team_2" to 76.5)
+        )
+
+        assertEquals(9.0, summary.standings[0].netDollars, 0.01)
+        assertEquals(-9.0, summary.standings[2].netDollars, 0.01)
+        assertEquals(2, summary.transactions.size)
+        assertEquals("Charlie", summary.transactions[0].fromName)
+        assertEquals("Alice", summary.transactions[0].toName)
+        assertEquals(9.0, summary.transactions[0].amount, 0.01)
+        assertEquals("Dave", summary.transactions[1].fromName)
+        assertEquals("Bob", summary.transactions[1].toName)
+        assertEquals(9.0, summary.transactions[1].amount, 0.01)
     }
 
     @Test

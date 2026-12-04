@@ -15,6 +15,7 @@ import com.steve.junker.data.api.ApiSearchResponse
 import com.steve.junker.data.models.Course
 import com.steve.junker.data.models.GameType
 import com.steve.junker.data.models.HoleScore
+import com.steve.junker.data.models.NinesTeamMode
 import com.steve.junker.data.models.Player
 import com.steve.junker.data.models.Team
 import com.steve.junker.data.models.calculateJunkDots
@@ -125,12 +126,16 @@ class GameViewModel : ViewModel() {
     private val _useHandicaps = MutableStateFlow(true)
     val useHandicaps: StateFlow<Boolean> = _useHandicaps.asStateFlow()
 
+    private val _ninesTeamMode = MutableStateFlow(NinesTeamMode.COMBINED_INDIVIDUAL)
+    val ninesTeamMode: StateFlow<NinesTeamMode> = _ninesTeamMode.asStateFlow()
+
     fun setUseTeams(enabled: Boolean) { _useTeams.value = enabled }
     fun configureTeams(teamList: List<Team>) { _teams.value = teamList }
     fun setGameType(type: GameType) { _gameType.value = type }
     fun setBlitzEnabled(enabled: Boolean) { _isBlitzEnabled.value = enabled }
     fun setPointValue(value: Double) { _pointValue.value = value.coerceAtLeast(0.0) }
     fun setUseHandicaps(enabled: Boolean) { _useHandicaps.value = enabled }
+    fun setNinesTeamMode(mode: NinesTeamMode) { _ninesTeamMode.value = mode }
 
     private val _savedPlayers = MutableStateFlow<List<Player>>(emptyList())
     val savedPlayers: StateFlow<List<Player>> = _savedPlayers.asStateFlow()
@@ -240,18 +245,28 @@ class GameViewModel : ViewModel() {
         gameType: GameType = _gameType.value,
         isBlitzEnabled: Boolean = _isBlitzEnabled.value,
         pointValue: Double = 1.0,
-        useHandicaps: Boolean = true
+        useHandicaps: Boolean = true,
+        ninesTeamMode: NinesTeamMode = NinesTeamMode.COMBINED_INDIVIDUAL
     ) {
+        val resolvedTeams = if (matchInTeamMode && activeTeamsList.isEmpty() && players.size == 4) {
+            listOf(
+                Team("team_1", "${players[0].name} / ${players[1].name}", listOf(players[0].id, players[1].id)),
+                Team("team_2", "${players[2].name} / ${players[3].name}", listOf(players[2].id, players[3].id))
+            )
+        } else {
+            activeTeamsList
+        }
         _activePlayers.value = players
         _selectedCourse.value = course
         _pressHoles.value = emptyList()
         _currentHole.value = 1
         _useTeams.value = matchInTeamMode
-        _teams.value = activeTeamsList
+        _teams.value = resolvedTeams
         _gameType.value = gameType
         _isBlitzEnabled.value = isBlitzEnabled
         _pointValue.value = pointValue.coerceAtLeast(0.0)
         _useHandicaps.value = useHandicaps
+        _ninesTeamMode.value = ninesTeamMode
         _isRoundLocked.value = false
         activeRoundCreatorDeviceId = currentDeviceId
         
@@ -465,8 +480,20 @@ class GameViewModel : ViewModel() {
 
         val updatedScores = _scores.value
         if (_gameType.value == GameType.NINES) {
-            val ninesResult = calculateNinesPoints(updatedScores, _activePlayers.value, _isBlitzEnabled.value)
-            archiveCurrentRound(ninesResult.playerTotals)
+            val ninesResult = calculateNinesPoints(
+                scores = updatedScores,
+                activePlayers = _activePlayers.value,
+                isBlitzEnabled = _isBlitzEnabled.value,
+                teams = _teams.value,
+                useTeams = _useTeams.value,
+                ninesTeamMode = _ninesTeamMode.value
+            )
+            val totals = if (_useTeams.value && ninesResult.teamNinesTotals.isNotEmpty()) {
+                ninesResult.teamNinesTotals.mapValues { it.value.toInt() }
+            } else {
+                ninesResult.playerTotals
+            }
+            archiveCurrentRound(totals)
         } else {
             val calculatedMatrix = calculateJunkDots(
                 updatedScores,
@@ -493,6 +520,7 @@ class GameViewModel : ViewModel() {
         val currentBlitzEnabled = isBlitzEnabled.value
         val currentPointValue = pointValue.value
         val currentUseHandicaps = useHandicaps.value
+        val currentNinesTeamMode = ninesTeamMode.value
         val currentScoresMap = scores.value
         
         if (currentPlayers.isEmpty()) return
@@ -522,6 +550,7 @@ class GameViewModel : ViewModel() {
             rootContainerJsonObject.put("isBlitzEnabled", currentBlitzEnabled)
             rootContainerJsonObject.put("pointValue", currentPointValue)
             rootContainerJsonObject.put("useHandicaps", currentUseHandicaps)
+            rootContainerJsonObject.put("ninesTeamMode", currentNinesTeamMode.name)
             rootContainerJsonObject.put("isLocked", isLocked || _isRoundLocked.value)
             rootContainerJsonObject.put("creatorDeviceId", activeRoundCreatorDeviceId ?: currentDeviceId)
             val pressHolesArray = JSONArray()
@@ -591,6 +620,7 @@ class GameViewModel : ViewModel() {
             var restoredBlitzEnabled = false
             var restoredPointValue = 0.0
             var restoredUseHandicaps = true
+            var restoredNinesTeamMode = NinesTeamMode.COMBINED_INDIVIDUAL
             val restoredPressHoles = mutableListOf<Int>()
             var restoredIsLocked = false
             var restoredCreatorDeviceId = ""
@@ -606,6 +636,8 @@ class GameViewModel : ViewModel() {
                     restoredBlitzEnabled = rootJson.optBoolean("isBlitzEnabled", false)
                     restoredPointValue = rootJson.optDouble("pointValue", 0.0).takeIf { !it.isNaN() } ?: 0.0
                     restoredUseHandicaps = rootJson.optBoolean("useHandicaps", true)
+                    val ninesTeamModeStr = rootJson.optString("ninesTeamMode", NinesTeamMode.COMBINED_INDIVIDUAL.name)
+                    restoredNinesTeamMode = runCatching { NinesTeamMode.valueOf(ninesTeamModeStr) }.getOrDefault(NinesTeamMode.COMBINED_INDIVIDUAL)
                     restoredIsLocked = rootJson.optBoolean("isLocked", false)
                     restoredCreatorDeviceId = rootJson.optString("creatorDeviceId", "")
                     if (rootJson.has("pressHoles")) {
@@ -693,6 +725,7 @@ class GameViewModel : ViewModel() {
                 _isBlitzEnabled.value = restoredBlitzEnabled
                 _pointValue.value = restoredPointValue
                 _useHandicaps.value = restoredUseHandicaps
+                _ninesTeamMode.value = restoredNinesTeamMode
                 _activePlayers.value = reconstructedPlayers
                 _scores.value = reconstructedScores
                 _pressHoles.value = restoredPressHoles

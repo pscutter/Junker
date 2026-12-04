@@ -1,7 +1,9 @@
 package com.steve.junker
 
 import com.steve.junker.data.models.HoleScore
+import com.steve.junker.data.models.NinesTeamMode
 import com.steve.junker.data.models.Player
+import com.steve.junker.data.models.Team
 import com.steve.junker.data.models.calculateNinesPoints
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -179,5 +181,97 @@ class NinesCalculationTest {
         assertEquals(0, result.holePoints["p2"]!![0])
         assertEquals(0, result.holePoints["p3"]!![0])
         assertEquals(0, result.playerTotals["p1"])
+    }
+
+    @Test
+    fun `2v2 COMBINED_INDIVIDUAL sums 16-point individual results per team`() {
+        val players = listOf(p1, p2, p3, p4)
+        val teams = listOf(
+            Team("t1", "Alice / Bob", listOf("p1", "p2")),
+            Team("t2", "Charlie / Dave", listOf("p3", "p4"))
+        )
+        // Nets: p1=3 (7 pts), p3=4 (5 pts), p2=5 (3 pts), p4=6 (1 pt)
+        // Team 1 = 7 + 3 = 10 pts, Team 2 = 5 + 1 = 6 pts
+        val scores = mapOf(
+            "p1" to emptyHoles().apply { this[0] = HoleScore(grossScore = 3, netScore = 3) },
+            "p2" to emptyHoles().apply { this[0] = HoleScore(grossScore = 5, netScore = 5) },
+            "p3" to emptyHoles().apply { this[0] = HoleScore(grossScore = 4, netScore = 4) },
+            "p4" to emptyHoles().apply { this[0] = HoleScore(grossScore = 6, netScore = 6) }
+        )
+
+        val result = calculateNinesPoints(
+            scores = scores,
+            activePlayers = players,
+            isBlitzEnabled = false,
+            teams = teams,
+            useTeams = true,
+            ninesTeamMode = NinesTeamMode.COMBINED_INDIVIDUAL
+        )
+
+        assertEquals(7, result.holePoints["p1"]!![0])
+        assertEquals(3, result.holePoints["p2"]!![0])
+        assertEquals(5, result.holePoints["p3"]!![0])
+        assertEquals(1, result.holePoints["p4"]!![0])
+
+        assertEquals(10.0, result.teamNinesPoints["t1"]!![0], 0.01)
+        assertEquals(6.0, result.teamNinesPoints["t2"]!![0], 0.01)
+        assertEquals(10.0, result.teamNinesTotals["t1"]!!, 0.01)
+        assertEquals(6.0, result.teamNinesTotals["t2"]!!, 0.01)
+    }
+
+    @Test
+    fun `2v2 BEST_BALL distributes 6-3, 4_5-4_5 tie, and 9-0 blitz`() {
+        val players = listOf(p1, p2, p3, p4)
+        val teams = listOf(
+            Team("t1", "Alice / Bob", listOf("p1", "p2")),
+            Team("t2", "Charlie / Dave", listOf("p3", "p4"))
+        )
+
+        val scores = mapOf(
+            // Hole 1: Team1 best=3, Team2 best=4 (diff=1) -> 6.0 / 3.0
+            // Hole 2: Team1 best=4, Team2 best=4 (tie) -> 4.5 / 4.5
+            // Hole 3: Team1 best=5, Team2 best=3 (diff=2, blitz) -> 0.0 / 9.0
+            "p1" to emptyHoles().apply {
+                this[0] = HoleScore(grossScore = 3, netScore = 3)
+                this[1] = HoleScore(grossScore = 4, netScore = 4)
+                this[2] = HoleScore(grossScore = 5, netScore = 5)
+            },
+            "p2" to emptyHoles().apply {
+                this[0] = HoleScore(grossScore = 6, netScore = 6)
+                this[1] = HoleScore(grossScore = 5, netScore = 5)
+                this[2] = HoleScore(grossScore = 6, netScore = 6)
+            },
+            "p3" to emptyHoles().apply {
+                this[0] = HoleScore(grossScore = 4, netScore = 4)
+                this[1] = HoleScore(grossScore = 4, netScore = 4)
+                this[2] = HoleScore(grossScore = 3, netScore = 3)
+            },
+            "p4" to emptyHoles().apply {
+                this[0] = HoleScore(grossScore = 5, netScore = 5)
+                this[1] = HoleScore(grossScore = 6, netScore = 6)
+                this[2] = HoleScore(grossScore = 5, netScore = 5)
+            }
+        )
+
+        val result = calculateNinesPoints(
+            scores = scores,
+            activePlayers = players,
+            isBlitzEnabled = true,
+            teams = teams,
+            useTeams = true,
+            ninesTeamMode = NinesTeamMode.BEST_BALL
+        )
+
+        assertEquals(6.0, result.teamNinesPoints["t1"]!![0], 0.01)
+        assertEquals(3.0, result.teamNinesPoints["t2"]!![0], 0.01)
+
+        assertEquals(4.5, result.teamNinesPoints["t1"]!![1], 0.01)
+        assertEquals(4.5, result.teamNinesPoints["t2"]!![1], 0.01)
+
+        assertEquals(0.0, result.teamNinesPoints["t1"]!![2], 0.01)
+        assertEquals(9.0, result.teamNinesPoints["t2"]!![2], 0.01)
+
+        assertEquals(10.5, result.teamNinesTotals["t1"]!!, 0.01)
+        assertEquals(16.5, result.teamNinesTotals["t2"]!!, 0.01)
     }
 }

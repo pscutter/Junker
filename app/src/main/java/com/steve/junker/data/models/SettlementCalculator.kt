@@ -31,59 +31,105 @@ fun calculateSettlement(
     teams: List<Team>,
     useTeams: Boolean,
     gameType: GameType,
-    pointValue: Double
+    pointValue: Double,
+    teamTotalsDouble: Map<String, Double>? = null
 ): SettlementSummary {
-    val isTeamMode = gameType == GameType.RAW_JUNKER && useTeams && teams.isNotEmpty()
+    val isTeamMode = useTeams && teams.isNotEmpty() && (gameType == GameType.RAW_JUNKER || gameType == GameType.NINES)
 
     if (isTeamMode) {
-        return calculateTeamSettlement(entityTotals, players, teams, pointValue)
+        return calculateTeamSettlement(entityTotals, players, teams, pointValue, teamTotalsDouble)
     }
 
     if (players.isEmpty()) {
         return SettlementSummary(emptyList(), emptyList())
     }
 
-    val n = players.size
-    val totalPoints = players.sumOf { entityTotals[it.id] ?: 0 }
-    val avgPoints = totalPoints.toDouble() / n.toDouble()
+    val maxPoints = players.maxOf { entityTotals[it.id] ?: 0 }
+    val leaders = players.filter { (entityTotals[it.id] ?: 0) == maxPoints }
+    val trailers = players.filter { (entityTotals[it.id] ?: 0) < maxPoints }
 
-    val rawStandings = players.map { player ->
-        val pts = entityTotals[player.id] ?: 0
-        val net = if (pointValue <= 0.0) 0.0 else (pts - avgPoints) * n * pointValue
+    if (pointValue <= 0.0 || trailers.isEmpty()) {
+        val evenStandings = players.map { player ->
+            EntityNetStanding(
+                id = player.id,
+                name = player.name,
+                points = entityTotals[player.id] ?: 0,
+                netDollars = 0.0
+            )
+        }.sortedByDescending { it.points }
+        return SettlementSummary(evenStandings, emptyList())
+    }
+
+    val transactions = mutableListOf<SettlementTransaction>()
+    for (trailer in trailers) {
+        val trailerPoints = entityTotals[trailer.id] ?: 0
+        val totalOwed = (maxPoints - trailerPoints) * pointValue
+        if (leaders.size == 1) {
+            val amount = roundCents(totalOwed)
+            if (amount >= 0.01) {
+                transactions.add(
+                    SettlementTransaction(
+                        fromName = trailer.name,
+                        toName = leaders[0].name,
+                        amount = amount
+                    )
+                )
+            }
+        } else {
+            val splitAmount = roundCents(totalOwed / leaders.size.toDouble())
+            if (splitAmount >= 0.01) {
+                for (leader in leaders) {
+                    transactions.add(
+                        SettlementTransaction(
+                            fromName = trailer.name,
+                            toName = leader.name,
+                            amount = splitAmount
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    val netByPlayerName = players.associate { it.name to 0.0 }.toMutableMap()
+    transactions.forEach { tx ->
+        netByPlayerName[tx.fromName] = (netByPlayerName[tx.fromName] ?: 0.0) - tx.amount
+        netByPlayerName[tx.toName] = (netByPlayerName[tx.toName] ?: 0.0) + tx.amount
+    }
+
+    val standings = players.map { player ->
         EntityNetStanding(
             id = player.id,
             name = player.name,
-            points = pts,
-            netDollars = roundCents(net)
+            points = entityTotals[player.id] ?: 0,
+            netDollars = roundCents(netByPlayerName[player.name] ?: 0.0)
         )
     }.sortedWith(compareByDescending<EntityNetStanding> { it.netDollars }.thenByDescending { it.points })
 
-    if (pointValue <= 0.0 || rawStandings.all { abs(it.netDollars) <= 0.005 }) {
-        return SettlementSummary(rawStandings, emptyList())
-    }
-
-    val transactions = simplifyDebts(rawStandings)
-    return SettlementSummary(rawStandings, transactions)
+    return SettlementSummary(standings, transactions)
 }
 
 private fun calculateTeamSettlement(
     entityTotals: Map<String, Int>,
     players: List<Player>,
     teams: List<Team>,
-    pointValue: Double
+    pointValue: Double,
+    teamTotalsDouble: Map<String, Double>? = null
 ): SettlementSummary {
     if (teams.size == 2) {
         val team1 = teams[0]
         val team2 = teams[1]
-        val team1Points = entityTotals[team1.id] ?: 0
-        val team2Points = entityTotals[team2.id] ?: 0
-        val diff = team1Points - team2Points
+        val team1PointsDouble = teamTotalsDouble?.get(team1.id) ?: (entityTotals[team1.id] ?: 0).toDouble()
+        val team2PointsDouble = teamTotalsDouble?.get(team2.id) ?: (entityTotals[team2.id] ?: 0).toDouble()
+        val team1Points = team1PointsDouble.roundToInt()
+        val team2Points = team2PointsDouble.roundToInt()
+        val diff = team1PointsDouble - team2PointsDouble
         val perPlayerPayout = if (pointValue <= 0.0) 0.0 else roundCents(abs(diff) * pointValue)
 
         fun resolveTeamPlayers(team: Team): List<Player> =
             team.playerIds.map { pId -> players.find { it.id == pId } ?: Player(pId, pId, 0) }
 
-        if (diff == 0 || pointValue <= 0.0 || perPlayerPayout < 0.01) {
+        if (abs(diff) <= 0.001 || pointValue <= 0.0 || perPlayerPayout < 0.01) {
             val tiedStandings = resolveTeamPlayers(team1).map {
                 EntityNetStanding(id = it.id, name = it.name, points = team1Points, netDollars = 0.0)
             } + resolveTeamPlayers(team2).map {
