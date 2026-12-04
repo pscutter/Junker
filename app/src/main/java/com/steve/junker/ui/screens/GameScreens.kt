@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import com.steve.junker.data.models.GameType
 import com.steve.junker.data.models.HoleScore
+import com.steve.junker.data.models.NinesTeamMode
 import com.steve.junker.data.models.Player
 import com.steve.junker.data.models.Course
 import com.steve.junker.data.models.Team
@@ -98,6 +99,7 @@ fun PlayerSetupScreen(
     val isBlitzEnabled by viewModel.isBlitzEnabled.collectAsState()
     val pointValue by viewModel.pointValue.collectAsState()
     val useHandicaps by viewModel.useHandicaps.collectAsState()
+    val ninesTeamMode by viewModel.ninesTeamMode.collectAsState()
     var customPointValueText by remember {
         mutableStateOf(
             if (pointValue == 0.0) "0"
@@ -112,12 +114,6 @@ fun PlayerSetupScreen(
 
     LaunchedEffect(Unit) {
         viewModel.refreshPlayers()
-    }
-
-    LaunchedEffect(gameType) {
-        if (gameType == GameType.NINES && useTeams) {
-            viewModel.setUseTeams(false)
-        }
     }
 
     val appBg = getAppBg(isDarkMode)
@@ -137,29 +133,35 @@ fun PlayerSetupScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 3-Option Segmented Format Selector
+                    // 4-Option Segmented Format Selector
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         val isRawIndividual = gameType == GameType.RAW_JUNKER && !useTeams
                         val isRawTeams = gameType == GameType.RAW_JUNKER && useTeams
-                        val isNines = gameType == GameType.NINES
+                        val isNinesIndividual = gameType == GameType.NINES && !useTeams
+                        val isNinesTeams = gameType == GameType.NINES && useTeams
 
                         val options = listOf(
-                            Triple("Raw Junker", isRawIndividual) {
+                            Triple("Junker", isRawIndividual) {
                                 viewModel.setGameType(GameType.RAW_JUNKER)
                                 viewModel.setUseTeams(false)
                                 errorMessage = ""
                             },
-                            Triple("2v2 Teams", isRawTeams) {
+                            Triple("Junker 2v2", isRawTeams) {
                                 viewModel.setGameType(GameType.RAW_JUNKER)
                                 viewModel.setUseTeams(true)
                                 errorMessage = ""
                             },
-                            Triple("Nines", isNines) {
+                            Triple("Nines", isNinesIndividual) {
                                 viewModel.setGameType(GameType.NINES)
                                 viewModel.setUseTeams(false)
+                                errorMessage = ""
+                            },
+                            Triple("Nines 2v2", isNinesTeams) {
+                                viewModel.setGameType(GameType.NINES)
+                                viewModel.setUseTeams(true)
                                 errorMessage = ""
                             }
                         )
@@ -172,10 +174,10 @@ fun PlayerSetupScreen(
                                     contentColor = if (selected) Color.White else textPrimary
                                 ),
                                 border = if (selected) null else BorderStroke(1.dp, Color.Gray.copy(alpha = 0.5f)),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
                                 modifier = Modifier.weight(1f).height(36.dp)
                             ) {
-                                Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                Text(label, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -218,6 +220,38 @@ fun PlayerSetupScreen(
                     }
 
                     if (gameType == GameType.NINES) {
+                        if (useTeams) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val isBestBall = ninesTeamMode == NinesTeamMode.BEST_BALL
+                                OutlinedButton(
+                                    onClick = { viewModel.setNinesTeamMode(NinesTeamMode.BEST_BALL) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isBestBall) GolfGreen else Color.Transparent,
+                                        contentColor = if (isBestBall) Color.White else textPrimary
+                                    ),
+                                    border = BorderStroke(1.dp, if (isBestBall) GolfGreen else Color.Gray.copy(alpha = 0.5f)),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) {
+                                    Text("Best Ball (9 pts/hole)", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.setNinesTeamMode(NinesTeamMode.COMBINED_INDIVIDUAL) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (!isBestBall) GolfGreen else Color.Transparent,
+                                        contentColor = if (!isBestBall) Color.White else textPrimary
+                                    ),
+                                    border = BorderStroke(1.dp, if (!isBestBall) GolfGreen else Color.Gray.copy(alpha = 0.5f)),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) {
+                                    Text("Combine Team (16 pts/hole)", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().clickable { viewModel.setBlitzEnabled(!isBlitzEnabled) }
@@ -261,7 +295,7 @@ fun PlayerSetupScreen(
             }
 
             // 2v2 Partner Preview & Swap Partners
-            if (gameType == GameType.RAW_JUNKER && useTeams && activeFoursome.size == 4) {
+            if (useTeams && activeFoursome.size == 4) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = cardBg),
                     border = BorderStroke(1.dp, GolfGreen.copy(alpha = 0.4f)),
@@ -445,7 +479,9 @@ fun PlayerSetupScreen(
 
             Button(
                 onClick = {
-                    if (gameType == GameType.NINES && activeFoursome.size !in 3..4) {
+                    if (gameType == GameType.NINES && useTeams && activeFoursome.size != 4) {
+                        errorMessage = "2v2 Nines requires exactly 4 players."
+                    } else if (gameType == GameType.NINES && !useTeams && activeFoursome.size !in 3..4) {
                         errorMessage = "Nines requires 3 or 4 players."
                     } else if (activeFoursome.isEmpty()) {
                         errorMessage = "Queue players to start matching."
@@ -453,8 +489,7 @@ fun PlayerSetupScreen(
                         errorMessage = "Team mode requires exactly 4 queued players."
                     } else {
                         var builtTeamsList = emptyList<Team>()
-                        val effectiveUseTeams = gameType == GameType.RAW_JUNKER && useTeams
-                        if (effectiveUseTeams) {
+                        if (useTeams) {
                             val t1 = Team("team_1", "${activeFoursome[0].name} / ${activeFoursome[1].name}", listOf(activeFoursome[0].id, activeFoursome[1].id))
                             val t2 = Team("team_2", "${activeFoursome[2].name} / ${activeFoursome[3].name}", listOf(activeFoursome[2].id, activeFoursome[3].id))
                             builtTeamsList = listOf(t1, t2)
@@ -463,12 +498,13 @@ fun PlayerSetupScreen(
                         viewModel.setupGame(
                             players = activeFoursome.toList(),
                             course = Course("", "", emptyList(), emptyList()),
-                            matchInTeamMode = effectiveUseTeams,
+                            matchInTeamMode = useTeams,
                             activeTeamsList = builtTeamsList,
                             gameType = gameType,
                             isBlitzEnabled = if (gameType == GameType.NINES) isBlitzEnabled else false,
                             pointValue = pointValue,
-                            useHandicaps = useHandicaps
+                            useHandicaps = useHandicaps,
+                            ninesTeamMode = ninesTeamMode
                         )
                         onSetupComplete()
                     }
@@ -728,6 +764,7 @@ fun ScorecardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onNavigat
     val gameType by viewModel.gameType.collectAsState()
     val isBlitzEnabled by viewModel.isBlitzEnabled.collectAsState()
     val useHandicaps by viewModel.useHandicaps.collectAsState()
+    val ninesTeamMode by viewModel.ninesTeamMode.collectAsState()
     val isRoundLocked by viewModel.isRoundLocked.collectAsState()
     
     val listState = rememberLazyListState()
@@ -781,8 +818,20 @@ fun ScorecardScreen(viewModel: GameViewModel, onMenuClick: () -> Unit, onNavigat
 
     val triggerAutoSave: () -> Unit = {
         if (gameType == GameType.NINES) {
-            val ninesResult = calculateNinesPoints(scores, players, isBlitzEnabled)
-            viewModel.archiveCurrentRound(ninesResult.playerTotals)
+            val ninesResult = calculateNinesPoints(
+                scores = scores,
+                activePlayers = players,
+                isBlitzEnabled = isBlitzEnabled,
+                teams = teams,
+                useTeams = useTeams,
+                ninesTeamMode = ninesTeamMode
+            )
+            val totals = if (useTeams && ninesResult.teamNinesTotals.isNotEmpty()) {
+                ninesResult.teamNinesTotals.mapValues { it.value.toInt() }
+            } else {
+                ninesResult.playerTotals
+            }
+            viewModel.archiveCurrentRound(totals)
         } else {
             val calculatedMatrix = calculateJunkDots(scores, pressHoles, course, teams, useTeams)
             viewModel.archiveCurrentRound(calculatedMatrix.entityTotals)
